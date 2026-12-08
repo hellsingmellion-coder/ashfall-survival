@@ -140,6 +140,8 @@ ui = new UI(actions);
 
 net.on('welcome', () => {
   ui.myId = net.id;
+  ui.addresses = net.addresses;
+  ui.publicUrl = net.publicUrl;
 });
 net.on('room', (room: any) => {
   ui.myId = net.id;
@@ -157,15 +159,37 @@ net.on('error', (msg: any) => {
 });
 net.on('box', (box: any) => ui.setBox(box));
 net.on('chat', () => ui.setChat(net.chat));
-net.on('closed', () => {
-  if (game) {
-    game.setPaused(true);
-    ui.toast(i18n.t('conn_lost'), 'bad');
-    ui.showPanel('pause');
-  } else {
-    ui.toast(i18n.t('conn_lost'), 'bad');
-    ui.showMenu();
+let reconnectBusy = false;
+let reconnectTries = 0;
+
+async function attemptReconnect() {
+  if (reconnectBusy || !net.token) return;
+  reconnectBusy = true;
+  try {
+    await net.connect();
+    reconnectTries = 0;
+    net.send({ t: 'reconnect', token: net.token, code: net.room?.code || urlCode });
+  } catch {
+    reconnectTries += 1;
+    if (reconnectTries <= 4) setTimeout(attemptReconnect, 1500);
+    else {
+      ui.toast(i18n.t('conn_lost'), 'bad');
+      if (game) {
+        game.setPaused(true);
+        ui.showPanel('pause');
+      } else {
+        ui.showMenu();
+      }
+    }
+  } finally {
+    reconnectBusy = false;
   }
+}
+
+net.on('closed', () => {
+  ui.toast(i18n.lang === 'ar' ? 'انقطع الاتصال. جارٍ إعادة المحاولة…' : 'Connection lost. Reconnecting…', 'bad');
+  if (game) game.setPaused(true);
+  attemptReconnect();
 });
 
 if (urlCode) {

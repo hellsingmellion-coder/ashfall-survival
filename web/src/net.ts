@@ -18,6 +18,8 @@ export class Net {
   started = false;
   latency = 0;
   welcome = false;
+  addresses: string[] = [];
+  publicUrl = '';
   private listeners = new Map<string, Set<Listener>>();
   private pending: any[] = [];
   private lastPing = 0;
@@ -88,6 +90,8 @@ export class Net {
     switch (msg.t) {
       case 'welcome':
         this.id = msg.id;
+        this.addresses = Array.isArray(msg.addresses) ? msg.addresses : [];
+        this.publicUrl = msg.publicUrl || '';
         if (msg.token) {
           this.token = msg.token;
           try { localStorage.setItem('ashfall_token', msg.token); } catch { /* ignore */ }

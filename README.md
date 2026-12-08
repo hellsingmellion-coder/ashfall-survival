@@ -97,7 +97,9 @@ link (`http://<your-LAN-IP>:8080/?room=CODE` or the tunnel link below). They do 
 anything.
 
 **Over the internet, free.** The server is a normal Node process, so any tunnel works.
-Cloudflare Quick Tunnel needs no account and no billing:
+Cloudflare Quick Tunnel needs no account and no billing. Start the game with
+`PUBLIC_URL=https://your-tunnel-link bun start` (or just paste the tunnel link plus the room code
+yourself) so the lobby shows the address your friend can really open:
 
 ```bash
 cloudflared tunnel --url http://127.0.0.1:8080
@@ -119,6 +121,19 @@ was available**, so I am not going to invent one. Things to know before picking 
 - Any host that gives you a shell and a port with WebSockets (a small VPS, a container on a
   free tier that does not sleep) runs this project unchanged: `bun install --production`,
   `bun run build`, `bun start`, put it behind HTTPS so browsers use `wss://`.
+
+### If a friend sees "Room not found"
+
+- `127.0.0.1` means *this computer*. Your friend must not open your `127.0.0.1` link — on their PC that address is their own computer.
+- **Same Wi-Fi:** give the LAN link the lobby shows, for example `http://192.168.0.140:8080/?room=CODE`. The server prints its LAN addresses when it starts.
+- **Different networks:** open the Cloudflare tunnel and give the tunnel link.
+- The room lives inside the running server. If you restart the server, the room is gone — create a new one.
+- Both players must use the same server address. Two different tunnels are two different servers.
+- The code field also accepts a whole pasted invite link.
+- Set the address that appears in the invite link with `PUBLIC_URL=https://your-tunnel-link bun start`.
+
+The server now listens on `0.0.0.0` by default so other devices can connect; set
+`HOST=127.0.0.1` if you want it on your own computer only.
 
 ## 4. Android
 

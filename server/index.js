@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
@@ -10,7 +11,40 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 const DIST = path.join(ROOT, 'dist');
 const PORT = Number(process.env.PORT || 8080);
-const HOST = process.env.HOST || '127.0.0.1';
+// 0.0.0.0 lets other devices on the same Wi-Fi join. Use HOST=127.0.0.1 to keep it local only.
+const HOST = process.env.HOST || '0.0.0.0';
+const PUBLIC_URL = (process.env.PUBLIC_URL || '').replace(/\/$/, '');
+
+/** Addresses a friend on the same network can open. */
+function lanUrls() {
+  const list = [];
+  const nets = os.networkInterfaces();
+  for (const name of Object.keys(nets)) {
+    for (const net of nets[name] || []) {
+      if (net.family === 'IPv4' && !net.internal) list.push(`http://${net.address}:${PORT}`);
+    }
+  }
+  return list;
+}
+
+/** Accepts "ABCDE", "abc de", "http://host/?room=ABCDE" or a full invite link. */
+function normalizeCode(raw) {
+  let s = String(raw || '').trim();
+  if (!s) return '';
+  if (s.includes('/') || s.includes('?')) {
+    const fromQuery = s.match(/[?&]room=([A-Za-z0-9]+)/i);
+    if (fromQuery) s = fromQuery[1];
+    else {
+      const cleaned = s.split(/[?#]/)[0];
+      s = cleaned.split('/').filter(Boolean).pop() || '';
+    }
+  }
+  return s.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+}
+
+function welcomeMessage(ws, id, token) {
+  return { t: 'welcome', id, token, avatars: AVATARS, addresses: lanUrls(), publicUrl: PUBLIC_URL };
+}
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -103,7 +137,7 @@ wss.on('connection', (ws) => {
   ws.token = newToken();
   ws.room = null;
   ws.on('pong', () => { ws.isAlive = true; });
-  send(ws, { t: 'welcome', id: ws.playerId, token: ws.token, avatars: AVATARS });
+  send(ws, welcomeMessage(ws, ws.playerId, ws.token));
 
   ws.on('message', (raw) => {
     let msg;
@@ -126,21 +160,24 @@ wss.on('connection', (ws) => {
         if (!p) return fail(ws, 'Could not create the room', 'create-failed');
         tokens.set(msg.token || ws.token, { room, playerId: p.id });
         room.setHost(p.id);
-        send(ws, { t: 'welcome', id: p.id, token: msg.token || ws.token });
+        send(ws, welcomeMessage(ws, p.id, msg.token || ws.token));
         room.broadcastLobby();
         break;
       }
       case 'join': {
         if (ws.room) return fail(ws, 'Already in a room');
-        const code = String(msg.code || '').trim().toUpperCase();
+        const code = normalizeCode(msg.code);
+        if (code.length < 4) return fail(ws, 'That room code is too short.', 'bad-code');
         const room = rooms.get(code);
-        if (!room) return fail(ws, 'Room not found. Check the code.', 'not-found');
+        if (!room) {
+          return fail(ws, `Room ${code} is not on this server. Open the exact invite link the host sent, or check the code and the server address.`, 'not-found');
+        }
         if (room.started) return fail(ws, 'This match already started.', 'started');
         if (room.players.size >= 4) return fail(ws, 'This room is full (4/4).', 'full');
         const p = room.addPlayer(ws, sanitizeName(msg.name), msg.avatar, msg.token || ws.token);
         if (!p) return fail(ws, 'Could not join the room', 'join-failed');
         tokens.set(msg.token || ws.token, { room, playerId: p.id });
-        send(ws, { t: 'welcome', id: p.id, token: msg.token || ws.token });
+        send(ws, welcomeMessage(ws, p.id, msg.token || ws.token));
         room.broadcastLobby();
         break;
       }
@@ -150,10 +187,10 @@ wss.on('connection', (ws) => {
         if (!rec) return fail(ws, 'No saved session', 'no-session');
         const room = rooms.get(rec.room.code);
         if (!room) return fail(ws, 'Room closed', 'closed');
-        const p = room.rebind(ws, rec.playerId, msg.code);
+        const p = room.rebind(ws, rec.playerId, normalizeCode(msg.code));
         if (!p) return fail(ws, 'Session expired', 'expired');
         ws.token = token;
-        send(ws, { t: 'welcome', id: p.id, token });
+        send(ws, welcomeMessage(ws, p.id, token));
         room.broadcastLobby();
         if (room.started) room.sendWorld(p);
         break;
@@ -194,6 +231,9 @@ setInterval(() => {
 }, 10000);
 
 server.listen(PORT, HOST, () => {
-  console.log(`[ashfall] authoritative server listening on http://${HOST}:${PORT}`);
-  console.log('[ashfall] share this address on your LAN, or expose it with a tunnel for internet play');
+  console.log(`[ashfall] authoritative server listening on ${HOST}:${PORT}`);
+  console.log(`[ashfall] this PC:            http://127.0.0.1:${PORT}`);
+  for (const url of lanUrls()) console.log(`[ashfall] same Wi-Fi network: ${url}`);
+  if (PUBLIC_URL) console.log(`[ashfall] public address:    ${PUBLIC_URL}`);
+  console.log('[ashfall] a friend on another network needs a tunnel: cloudflared tunnel --url http://127.0.0.1:' + PORT);
 });

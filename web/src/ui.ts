@@ -56,6 +56,8 @@ export class UI {
   box: any = null;
   chatTimer = 0;
   ready = false;
+  addresses: string[] = [];
+  publicUrl = '';
   isTouch = matchMedia('(pointer: coarse)').matches;
 
   constructor(actions: UIActions) {
@@ -187,7 +189,8 @@ export class UI {
       <div class="card wide">
         <h2>${t('join_room')}</h2>
         <div class="field"><label>${t('room_code')}</label>
-          <input class="code" type="text" id="in-code" maxlength="6" value="${prefill}" placeholder="ABCDE" /></div>
+          <input class="code" type="text" id="in-code" maxlength="120" value="${prefill}" placeholder="ABCDE" />
+          <span class="tiny">${i18n.lang === 'ar' ? 'يمكنك لصق رابط الدعوة كاملًا هنا' : 'You can paste the whole invite link here'}</span></div>
         ${this.nameField(this.name)}
         ${this.avatarPicker()}
         <div class="row">
@@ -199,7 +202,7 @@ export class UI {
     `);
     this.wireAvatarPicker();
     this.bindScreen('go', () => {
-      const code = (this.screenEl.querySelector('#in-code') as HTMLInputElement).value.trim().toUpperCase();
+      const code = this.normalizeCode((this.screenEl.querySelector('#in-code') as HTMLInputElement).value);
       const name = (this.screenEl.querySelector('#in-name') as HTMLInputElement).value.trim() || 'Survivor';
       if (code.length < 4) { this.toast('Enter a valid room code', 'bad'); return; }
       this.name = name;
@@ -207,6 +210,24 @@ export class UI {
       this.a.joinRoom(code, name, this.avatar);
     });
     this.bindScreen('back', () => this.showMenu());
+  }
+
+  /** Accepts "ABCDE", "abc de" or a complete invite link. */
+  private normalizeCode(raw: string): string {
+    let s = (raw || '').trim();
+    if (s.includes('/') || s.includes('?')) {
+      const query = s.match(/[?&]room=([A-Za-z0-9]+)/i);
+      if (query) s = query[1];
+      else s = s.split(/[?#]/)[0].split('/').filter(Boolean).pop() || '';
+    }
+    return s.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+  }
+
+  /** The link other devices can really open (LAN address or tunnel, not 127.0.0.1). */
+  private inviteLink(code: string): string {
+    const local = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    const base = this.publicUrl || (local && this.addresses.length ? this.addresses[0] : location.origin);
+    return `${base}/${'?room='}${code}`;
   }
 
   private bindScreen(act: string, fn: () => void) {
@@ -221,7 +242,13 @@ export class UI {
     const othersReady = connected.filter((p: any) => !p.host).every((p: any) => p.ready);
     const canStart = connected.length >= 2 && othersReady;
     const me = room.players.find((p: any) => p.id === this.myId);
-    const link = `${location.origin}${location.pathname}?room=${room.code}`;
+    const link = this.inviteLink(room.code);
+    const onLocalhost = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
+    const linkNote = onLocalhost && !this.publicUrl && this.addresses.length
+      ? (i18n.lang === 'ar'
+        ? 'هذا عنوان الشبكة المحلية. صديق خارج بيتك يحتاج رابط نفق (انظر القسم العربي في README).'
+        : 'This is the local network address. A friend outside your home needs a tunnel link (see README).')
+      : '';
 
     this.setScreen(`
       <div class="lobby-wrap">
@@ -239,6 +266,7 @@ export class UI {
             <input type="text" readonly value="${link}" id="invite-link" />
             <button class="sm" data-act="copy-link">${t('copy')}</button>
           </div>
+          ${linkNote ? `<p class="tiny" style="margin-top:6px">${linkNote}</p>` : ''}
           <h3>${t('players')}</h3>
           <div class="player-list">
             ${[0, 1, 2, 3].map((i) => {
@@ -335,8 +363,8 @@ export class UI {
         <button class="sm" data-hud="craft">${t('crafting')} (C)</button>
         <button class="sm" data-hud="pause">ESC</button>
       </div>
-      <div style="position:absolute;left:max(16px,env(safe-area-inset-left));bottom:calc(max(18px,env(safe-area-inset-bottom)) + 96px);width:208px">
-        <input type="text" id="chat-input" class="chat-input" maxlength="90" placeholder="${t('chat_hint')}" style="font-size:12px;padding:7px 10px;background:rgba(0,0,0,.45)" />
+      <div class="chat-holder">
+        <input type="text" id="chat-input" class="chat-input" maxlength="90" placeholder="${t('chat_hint')}" />
       </div>
     `;
     this.hudEl.querySelectorAll('[data-hud]').forEach((el) => {

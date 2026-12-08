@@ -162,16 +162,28 @@ export class Room {
   markDisconnected(playerId) {
     const p = this.players.get(playerId);
     if (!p) return;
+    // Keep the seat for a while so a short network drop (common on phones)
+    // does not destroy the room or lose the host.
     p.connected = false;
     p.ws = null;
     p.ready = false;
     p.disconnectedAt = Date.now();
-    if (!this.started) {
-      this.players.delete(playerId);
-      if (p.id === this.hostId) this.promoteHost();
-    }
     this.broadcastLobby();
     if (this.players.size === 0) this.emptySince = Date.now();
+  }
+
+  /** Removes lobby players whose reconnect grace ran out. */
+  sweepLobby() {
+    let changed = false;
+    for (const p of [...this.players.values()]) {
+      if (p.connected) continue;
+      if (!p.disconnectedAt || Date.now() - p.disconnectedAt < 30000) continue;
+      this.players.delete(p.id);
+      if (this.hostId === p.id) this.promoteHost();
+      changed = true;
+    }
+    if (changed) this.broadcastLobby();
+    if (this.players.size === 0 && !this.emptySince) this.emptySince = Date.now();
   }
 
   removePlayer(playerId, reason) {
@@ -988,7 +1000,8 @@ export class Room {
       this.updateNodes();
       this.updateWeather(dt);
       this.sendSnapshot();
-    } else if (this.events.length) {
+    } else {
+      this.sweepLobby();
       this.events.length = 0;
     }
     this.selfTimer = (this.selfTimer || 0) + 1;
