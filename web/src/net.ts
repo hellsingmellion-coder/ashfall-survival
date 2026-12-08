@@ -12,6 +12,7 @@ export class Net {
   enemies = new Map<number, any>();
   nodes = new Map<string, any>();
   buildings = new Map<string, any>();
+  drops = new Map<string, any>();
   chat: { name: string; text: string; id: string }[] = [];
   time = 0;
   weather = 'clear';
@@ -77,6 +78,10 @@ export class Net {
     });
   }
 
+  private makeDrop(d: any[]) {
+    return { id: d[0], itemId: d[1], qty: d[2], x: d[3], y: d[4], z: d[5], dur: d[6] || 0, tx: d[3], ty: d[4], tz: d[5] };
+  }
+
   rawSend(msg: any) {
     if (this.ws && this.ws.readyState === 1) this.ws.send(JSON.stringify(msg));
   }
@@ -115,6 +120,8 @@ export class Net {
         }
         this.players.clear();
         this.enemies.clear();
+        this.drops.clear();
+        for (const d of msg.drops || []) this.drops.set(d[0], this.makeDrop(d));
         this.time = msg.time || 0;
         this.weather = msg.weather || 'clear';
         this.started = true;
@@ -127,7 +134,7 @@ export class Net {
         this.weather = msg.w;
         const seen = new Set<string>();
         for (const p of msg.p) {
-          const [id, x, z, ry, anim, hp, character, dead, name, avatar, weapon] = p;
+          const [id, x, z, ry, anim, hp, character, dead, name, avatar, weapon, offhand] = p;
           seen.add(id);
           let entry = this.players.get(id);
           if (!entry) {
@@ -144,6 +151,7 @@ export class Net {
           entry.name = name;
           entry.avatar = avatar;
           entry.weapon = weapon;
+          entry.offhand = offhand || '';
           entry.serverAt = performance.now();
         }
         for (const id of [...this.players.keys()]) if (!seen.has(id)) this.players.delete(id);
@@ -159,6 +167,22 @@ export class Net {
             const bld = this.buildings.get(id);
             if (bld) bld.open = !!open;
           }
+        }
+        if (msg.dr) {
+          const drSeen = new Set<string>();
+          for (const d of msg.dr) {
+            drSeen.add(d[0]);
+            const cur = this.drops.get(d[0]);
+            if (cur) {
+              cur.qty = d[2];
+              cur.tx = d[3];
+              cur.ty = d[4];
+              cur.tz = d[5];
+            } else {
+              this.drops.set(d[0], this.makeDrop(d));
+            }
+          }
+          for (const id of [...this.drops.keys()]) if (!drSeen.has(id)) this.drops.delete(id);
         }
         if (msg.ev) for (const ev of msg.ev) this.emit('event', ev);
         this.emit('snapshot', msg);

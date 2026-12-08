@@ -4,7 +4,9 @@ export interface Rig {
   root: THREE.Group;
   parts: any;
   weaponHolder: THREE.Group;
+  offHolder: THREE.Group;
   weaponId: string | null;
+  offId: string | null;
   walkPhase: number;
   light?: THREE.PointLight;
 }
@@ -110,9 +112,13 @@ export function createHumanoid(opts: { skin?: string; hair?: string; shirt?: str
   weaponHolder.rotation.x = Math.PI / 2;
   armR.hand.add(weaponHolder);
 
+  const offHolder = new THREE.Group();
+  offHolder.rotation.x = Math.PI / 2;
+  armL.hand.add(offHolder);
+
   root.traverse((o: any) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
 
-  return { root, weaponHolder, weaponId: null, walkPhase: 0, parts: { hips, torso, head, armL, armR, legL, legR } };
+  return { root, weaponHolder, offHolder, weaponId: null, offId: null, walkPhase: 0, parts: { hips, torso, head, armL, armR, legL, legR } };
 }
 
 /** Weapon and prop models, built along +Z with the grip at the origin. */
@@ -195,6 +201,15 @@ export function createWeaponModel(id: string | null): THREE.Group {
 
   g.traverse((o: any) => { if (o.isMesh) o.castShadow = true; });
   return g;
+}
+
+/** Item carried in the left hand. */
+export function setOffhand(rig: Rig, id: string | null) {
+  if (rig.offId === id) return;
+  rig.offId = id;
+  rig.offHolder.clear();
+  if (!id) return;
+  rig.offHolder.add(createWeaponModel(id));
 }
 
 export function setWeapon(rig: Rig, id: string | null) {
@@ -321,7 +336,10 @@ export function createQuadruped(kind: 'wolf' | 'bear'): Rig {
   }
 
   root.traverse((o: any) => { if (o.isMesh) o.castShadow = true; });
-  return { root, weaponHolder: new THREE.Group(), weaponId: null, walkPhase: 0, parts: { body, headGroup, legs, tail } };
+  return {
+    root, weaponHolder: new THREE.Group(), offHolder: new THREE.Group(),
+    weaponId: null, offId: null, walkPhase: 0, parts: { body, headGroup, legs, tail },
+  };
 }
 
 export function updateQuadruped(rig: Rig, dt: number, moving: boolean) {

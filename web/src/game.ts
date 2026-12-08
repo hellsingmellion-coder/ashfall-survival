@@ -3,10 +3,10 @@ import type { Net } from './net';
 import { audio } from './audio';
 import { World, type Quality } from './world';
 import {
-  createHumanoid, setWeapon, updateRig, createQuadruped, updateQuadruped,
+  createHumanoid, setWeapon, setOffhand, updateRig, createQuadruped, updateQuadruped,
   createEnemyHumanoid, type Rig,
 } from './character';
-import { CHARACTERS, ITEMS, BUILDINGS, ENEMIES, NODE_LABEL } from './shared/gamedata.js';
+import { CHARACTERS, ITEMS, BUILDINGS, ENEMIES, NODE_LABEL, itemMeta, canHoldIn, DROP_PICKUP_RANGE } from './shared/gamedata.js';
 import { heightAt } from './shared/terrain.js';
 import { PLAYER, WATER_LEVEL } from './shared/config.js';
 import { i18n, t } from './i18n';
@@ -39,6 +39,12 @@ export class Game {
   keys = new Set<string>();
   touchMove = { x: 0, y: 0 };
   touchSprint = false;
+  hotbarIndex = 0;
+
+  private lookDrag = false;
+  private lastPointer = { x: 0, y: 0 };
+  private dropMeshes = new Map<string, THREE.Mesh>();
+  private dropGeometry = new THREE.BoxGeometry(0.24, 0.24, 0.24);
 
   private selfRig: Rig | null = null;
   private rigs = new Map<string, { rig: Rig; lastX: number; lastZ: number; speed: number }>();
@@ -92,9 +98,14 @@ export class Game {
     window.addEventListener('resize', this.onResize);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
+    // Input is captured on the window: the HUD sits on top of the canvas, so a
+    // click on empty screen space never reaches the canvas itself.
     document.addEventListener('mousemove', this.onMouseMove);
-    canvas.addEventListener('pointerdown', this.onPointerDown);
-    canvas.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointerdown', this.onPointerDown);
+    window.addEventListener('pointermove', this.onPointerMove);
+    window.addEventListener('pointerup', this.onPointerUp);
+    window.addEventListener('pointercancel', this.onPointerUp);
+    window.addEventListener('wheel', this.onWheel, { passive: false });
     canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 
     this.unsubscribe.push(net.on('event', (ev: any) => this.onEvent(ev)));
@@ -145,6 +156,13 @@ export class Game {
     if (e.code === 'KeyE') { this.interact(); return; }
     if (e.code === 'KeyI') { this.cb.onOpen?.('inventory'); return; }
     if (e.code === 'KeyC') { this.cb.onOpen?.('craft'); return; }
+    if (/^Digit[1-6]$/.test(e.code)) {
+      this.hotbarIndex = Number(e.code.slice(5)) - 1;
+      this.equipHotbar();
+      return;
+    }
+    if (e.code === 'KeyQ') { this.net.send({ t: 'swapHands' }); return; }
+    if (e.code === 'KeyG') { this.dropHand(e.shiftKey); return; }
     if (e.code === 'ControlLeft' || e.code === 'KeyV') this.local.crouch = !this.local.crouch;
     if (e.code === 'KeyR') {
       if (this.buildMode) this.buildRot += Math.PI / 4;
@@ -162,22 +180,85 @@ export class Game {
     this.look(e.movementX, e.movementY);
   };
 
+  /** True when the event started on a button, panel or other game chrome. */
+  private isUiEvent(e: Event) {
+    const el = e.target as HTMLElement | null;
+    if (!el?.closest) return false;
+    return !!el.closest('button, input, textarea, select, a, .panel, .screen, .tbtn, .stick-base, .chat-holder, .death-screen, .toast, .hud-buttons, .hotbar');
+  }
+
   private onPointerDown = (e: PointerEvent) => {
-    if (this.paused) return;
+    if (this.paused || this.isUiEvent(e)) return;
     audio.init();
     audio.resume();
-    if (e.pointerType === 'mouse' && document.pointerLockElement !== this.renderer.domElement) {
-      this.renderer.domElement.requestPointerLock?.();
+    if (e.pointerType !== 'mouse') return;
+    if (document.pointerLockElement !== this.renderer.domElement) {
+      try {
+        const req = this.renderer.domElement.requestPointerLock?.() as any;
+        req?.catch?.(() => { /* some browsers refuse without focus */ });
+      } catch { /* pointer lock is optional: dragging still looks around */ }
+      // The mouse also turns the camera while the button is held, so the player
+      // never loses the ability to look when pointer lock is refused.
+      this.lookDrag = true;
+      this.lastPointer = { x: e.clientX, y: e.clientY };
+      try { this.renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
     }
     if (e.button === 0) this.attack(false);
   };
 
-  private onPointerUp = () => { /* reserved for held-fire */ };
+  private onPointerMove = (e: PointerEvent) => {
+    if (this.paused || !this.lookDrag) return;
+    if (document.pointerLockElement === this.renderer.domElement) return;
+    this.look(e.clientX - this.lastPointer.x, e.clientY - this.lastPointer.y);
+    this.lastPointer = { x: e.clientX, y: e.clientY };
+  };
+
+  private onPointerUp = (e?: PointerEvent) => {
+    this.lookDrag = false;
+    if (e && this.renderer.domElement.hasPointerCapture?.(e.pointerId)) {
+      this.renderer.domElement.releasePointerCapture(e.pointerId);
+    }
+  };
+
+  private onWheel = (e: WheelEvent) => {
+    if (this.paused || this.isUiEvent(e)) return;
+    const inv = this.net.self?.inv || [];
+    const size = Math.min(6, inv.length);
+    if (!size) return;
+    e.preventDefault();
+    this.hotbarIndex = (this.hotbarIndex + (e.deltaY > 0 ? 1 : -1) + size) % size;
+    this.equipHotbar();
+  };
+
+  /** Direction the camera looks at, in the server's facing convention. */
+  get aimAngle() {
+    return this.yaw + Math.PI;
+  }
+
+  /** Uses the item in the selected quick slot, or puts it in the right hand. */
+  equipHotbar() {
+    const item = (this.net.self?.inv || [])[this.hotbarIndex];
+    if (!item) return;
+    const meta = itemMeta(item.id);
+    if (!meta) return;
+    if (meta.actions.includes('use')) this.net.send({ t: 'use', uid: item.uid });
+    else if (canHoldIn(item.id, 'right')) this.net.send({ t: 'equip', uid: item.uid, slot: 'weapon' });
+    else if (canHoldIn(item.id, 'left')) this.net.send({ t: 'equip', uid: item.uid, slot: 'off', hand: 'left' });
+  }
+
+  /** G drops what the right hand holds, Shift+G throws it. */
+  dropHand(thrown = false) {
+    const self = this.net.self;
+    if (!self) return;
+    const uid = self.equip?.weapon || (self.inv || [])[this.hotbarIndex]?.uid;
+    if (!uid) return;
+    this.net.send({ t: thrown ? 'throw' : 'drop', uid, qty: 1, aim: this.yaw + Math.PI });
+  }
 
   look(dx: number, dy: number) {
     const s = 0.0022 * this.sensitivity;
     this.yaw -= dx * s;
-    this.pitch = clamp(this.pitch + dy * (this.invertLook ? -s : s), -0.25, 1.0);
+    this.pitch = clamp(this.pitch + dy * (this.invertLook ? -s : s), -0.95, 1.3);
   }
 
   setTouchMove(x: number, y: number) {
@@ -222,6 +303,16 @@ export class Game {
     return item ? item.id : null;
   }
 
+  private nearestDrop(maxDist = DROP_PICKUP_RANGE) {
+    let best: any = null;
+    let bestD = maxDist;
+    for (const d of this.net.drops.values()) {
+      const dd = Math.hypot(d.x - this.local.x, d.z - this.local.z);
+      if (dd < bestD) { bestD = dd; best = d; }
+    }
+    return best;
+  }
+
   private nearestNode(maxDist = 3.6) {
     let best: any = null;
     let bestD = maxDist;
@@ -254,6 +345,14 @@ export class Game {
       this.prompt = null;
       return;
     }
+    const drop = this.nearestDrop();
+    if (drop) {
+      const meta = itemMeta(drop.itemId);
+      const name = meta ? meta.name[i18n.lang] || meta.name.en : drop.itemId;
+      this.prompt = `${this.label('E')} · ${t('pickup')} ${name}${drop.qty > 1 ? ` ×${drop.qty}` : ''}`;
+      this.promptAction = () => this.interact();
+      return;
+    }
     const node = this.nearestNode();
     if (node) {
       this.prompt = `${this.label('E')} · ${t('gather')} ${NODE_LABEL[node.type]?.[i18n.lang] || ''}`;
@@ -282,6 +381,13 @@ export class Game {
 
   interact() {
     if (this.paused || this.buildMode) return;
+    const drop = this.nearestDrop();
+    if (drop) {
+      audio.init();
+      this.animLock('gather');
+      this.net.send({ t: 'pickup', id: drop.id });
+      return;
+    }
     const node = this.nearestNode();
     if (node) {
       this.gatherTimer = 0.55;
@@ -411,6 +517,7 @@ export class Game {
       if (this.keys.has('KeyA') || this.keys.has('ArrowLeft')) { mx -= right.x; mz -= right.z; }
       if (this.keys.has('KeyD') || this.keys.has('ArrowRight')) { mx += right.x; mz += right.z; }
       if (Math.abs(this.touchMove.x) > 0.01 || Math.abs(this.touchMove.y) > 0.01) {
+        // touch input is handled below with the same forward/right vectors
         mx += forward.x * -this.touchMove.y + right.x * this.touchMove.x;
         mz += forward.z * -this.touchMove.y + right.z * this.touchMove.x;
       }
@@ -428,7 +535,8 @@ export class Game {
         const step = speed * dt;
         if (this.canStand(this.local.x + mx * step, this.local.z)) this.local.x += mx * step;
         if (this.canStand(this.local.x, this.local.z + mz * step)) this.local.z += mz * step;
-        const targetRy = Math.atan2(mx, mz);
+        // While attacking, the body faces the aim direction, not the walk direction.
+        const targetRy = this.attackTimer > 0 ? this.yaw + Math.PI : Math.atan2(mx, mz);
         this.local.ry = this.angleLerp(this.local.ry, targetRy, ease(dt, 14));
         audio.footstep(sprinting);
       }
@@ -471,11 +579,13 @@ export class Game {
       this.selfRig.root.rotation.y = this.local.ry;
       this.selfRig.root.visible = !dead;
       setWeapon(this.selfRig, this.equippedItem());
+      setOffhand(this.selfRig, this.offhandItem());
       if (!dead) updateRig(this.selfRig, this.local.anim, dt, speed);
     }
 
     this.updateRemotePlayers(dt);
     this.updateEnemies(dt);
+    this.updateDrops(dt);
     this.syncWorldMeshes();
 
     if (this.ghost && this.buildMode) {
@@ -486,14 +596,7 @@ export class Game {
       (this.ghost.material as THREE.MeshBasicMaterial).color.set(ok ? 0x8fd18f : 0xd16a5a);
     }
 
-    // camera
-    const dist = 4.8;
-    const camY = this.local.y + 1.55 + Math.sin(this.pitch) * dist;
-    const camX = this.local.x + Math.sin(this.yaw) * Math.cos(this.pitch) * dist;
-    const camZ = this.local.z + Math.cos(this.yaw) * Math.cos(this.pitch) * dist;
-    const groundAtCam = heightAt(camX, camZ) + 0.6;
-    this.camera.position.set(camX, Math.max(camY, groundAtCam), camZ);
-    this.camera.lookAt(this.local.x, this.local.y + 1.35, this.local.z);
+    this.updateCamera();
 
     this.updatePrompt();
     this.updateTarget();
@@ -504,6 +607,69 @@ export class Game {
       wind: 0.35 + (this.net.weather === 'clear' ? 0.15 : 0.5),
     });
     this.net.ping();
+  }
+
+  /** Item in the left hand, or null. */
+  private offhandItem(): string | null {
+    const self = this.net.self;
+    if (!self?.equip?.off) return null;
+    const item = (self.inv || []).find((s: any) => s.uid === self.equip.off);
+    return item ? item.id : null;
+  }
+
+  /** Third-person orbit camera: yaw turns, pitch looks up and down. */
+  private updateCamera() {
+    const eyeY = this.local.y + 1.45;
+    const cp = Math.cos(this.pitch);
+    const sp = Math.sin(this.pitch);
+    const fx = -Math.sin(this.yaw) * cp;
+    const fy = -sp;
+    const fz = -Math.cos(this.yaw) * cp;
+    let dist = 4.6;
+    // Pull the camera in when the ground is behind the player, so looking up
+    // or standing next to a slope never puts the camera under the terrain.
+    for (let i = 0; i < 6; i++) {
+      const cx = this.local.x - fx * dist;
+      const cz = this.local.z - fz * dist;
+      const cy = eyeY - fy * dist;
+      if (cy > heightAt(cx, cz) + 0.55) break;
+      dist *= 0.78;
+    }
+    const camX = this.local.x - fx * dist;
+    const camZ = this.local.z - fz * dist;
+    const camY = Math.max(eyeY - fy * dist, heightAt(camX, camZ) + 0.55);
+    this.camera.position.set(camX, camY, camZ);
+    this.camera.lookAt(this.local.x + fx * 30, eyeY + fy * 30, this.local.z + fz * 30);
+  }
+
+  /** Items on the ground: a small crate that spins and can be picked up. */
+  private updateDrops(dt: number) {
+    const seen = new Set<string>();
+    for (const d of this.net.drops.values()) {
+      seen.add(d.id);
+      let mesh = this.dropMeshes.get(d.id);
+      if (!mesh) {
+        const meta = itemMeta(d.itemId);
+        const color = meta?.kind === 'weapon' || meta?.kind === 'tool' ? 0xb9bec4 : meta?.kind === 'food' ? 0x9fbf6a : 0xb98548;
+        const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.75, emissive: 0x221a0e, emissiveIntensity: 0.6 });
+        mesh = new THREE.Mesh(this.dropGeometry, mat);
+        mesh.position.set(d.x, d.y + 0.28, d.z);
+        mesh.rotation.y = Math.random() * Math.PI;
+        this.scene.add(mesh);
+        this.dropMeshes.set(d.id, mesh);
+      }
+      const k = ease(dt, 12);
+      mesh.position.x += (d.x - mesh.position.x) * k;
+      mesh.position.y += (d.y + 0.28 - mesh.position.y) * k;
+      mesh.position.z += (d.z - mesh.position.z) * k;
+      mesh.rotation.y += dt * 1.5;
+    }
+    for (const [id, mesh] of this.dropMeshes) {
+      if (seen.has(id)) continue;
+      this.scene.remove(mesh);
+      (mesh.material as THREE.Material).dispose();
+      this.dropMeshes.delete(id);
+    }
   }
 
   private angleLerp(a: number, b: number, t: number) {
@@ -553,6 +719,7 @@ export class Game {
       entry.rig.root.rotation.y = this.angleLerp(entry.rig.root.rotation.y, p.ry, ease(dt, 14));
       entry.rig.root.visible = !p.dead;
       setWeapon(entry.rig, p.weapon || null);
+      setOffhand(entry.rig, p.offhand || null);
       updateRig(entry.rig, p.anim, dt, moved);
       if (entry.rig.light) entry.rig.light.intensity = 1.4;
     }
@@ -675,6 +842,7 @@ export class Game {
       latency: this.net.latency,
       dead,
       buildMode: this.buildMode,
+      hotbarIndex: this.hotbarIndex,
       kills: this.net.self?.kills || 0,
       mag: this.net.self?.mag || 0,
     });
@@ -778,6 +946,17 @@ export class Game {
     window.removeEventListener('keydown', this.onKeyDown);
     window.removeEventListener('keyup', this.onKeyUp);
     document.removeEventListener('mousemove', this.onMouseMove);
+    window.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('wheel', this.onWheel);
+    for (const [id, mesh] of this.dropMeshes) {
+      this.scene.remove(mesh);
+      (mesh.material as THREE.Material).dispose();
+      this.dropMeshes.delete(id);
+    }
+    this.dropGeometry.dispose();
     this.renderer.dispose();
   }
 }

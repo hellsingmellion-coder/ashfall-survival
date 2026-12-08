@@ -4,7 +4,7 @@ import {
   MAX_PLAYERS, DAY_LENGTH, START_TIME_OF_DAY, PLAYER, STATS, NODE_RESPAWN,
   ENEMY_RESPAWN, DEATH_RESPAWN, RECONNECT_GRACE, WATER_LEVEL, WORLD_HALF, TICK_HZ,
 } from '../web/src/shared/config.js';
-import { ITEMS, RECIPES, BUILDINGS, ENEMIES, NODE_LOOT, CHARACTERS } from '../web/src/shared/gamedata.js';
+import { ITEMS, RECIPES, BUILDINGS, ENEMIES, NODE_LOOT, CHARACTERS, canHoldIn, throwSpeed, DROP_LIFETIME, DROP_PICKUP_RANGE } from '../web/src/shared/gamedata.js';
 import { generateNodes, heightAt, safeSpawn, randomSpawnNear, inWater } from '../web/src/shared/terrain.js';
 
 const INV_SIZE = 24;
@@ -85,6 +85,8 @@ export class Room {
     this.lastTick = Date.now();
     this.nodes = new Map();
     this.buildings = new Map();
+    this.drops = new Map();
+    this.nextDropId = 1;
     this.enemies = [];
     this.nextEnemyId = 1;
     this.players = new Map();
@@ -121,7 +123,7 @@ export class Room {
       stamina: STATS.maxStamina,
       temp: STATS.maxTemp,
       inv: [],
-      equip: { weapon: null, light: null },
+      equip: { weapon: null, off: null, light: null },
       mag: 0,
       lastAttack: 0,
       lastGather: 0,
@@ -275,6 +277,7 @@ export class Room {
       weather: this.weather,
       nodes,
       buildings,
+      drops: [...this.drops.values()].map((d) => [d.id, d.itemId, d.qty, round2(d.x), round2(d.y), round2(d.z), d.dur || 0]),
       self: this.selfState(p),
     });
   }
@@ -340,7 +343,12 @@ export class Room {
       case 'craft': this.craft(p, msg.id); break;
       case 'build': this.build(p, msg); break;
       case 'atk': this.attack(p, msg); break;
-      case 'equip': this.equip(p, msg.uid, msg.slot); break;
+      case 'equip': this.equip(p, msg.uid, msg.slot, msg.hand); break;
+      case 'swapHands': this.swapHands(p); break;
+      case 'drop': this.dropItem(p, msg.uid, msg.qty, false, msg.aim); break;
+      case 'throw': this.dropItem(p, msg.uid, msg.qty, true, msg.aim); break;
+      case 'pickup': this.pickup(p, msg.id); break;
+      case 'reorder': this.reorder(p, msg.uid, msg.index); break;
       case 'use': this.useItem(p, msg.uid); break;
       case 'give': this.giveItem(p, msg.toId, msg.uid); break;
       case 'reload': this.reload(p); break;
@@ -537,8 +545,7 @@ export class Room {
   }
 
   breakEquipped(p, item) {
-    if (p.equip.weapon === item.uid) p.equip.weapon = null;
-    if (p.equip.light === item.uid) p.equip.light = null;
+    this.clearHands(p, item.uid);
     const idx = p.inv.findIndex((s) => s.uid === item.uid);
     if (idx >= 0) p.inv.splice(idx, 1);
     this.push(['broken', p.id, item.id]);
@@ -650,8 +657,7 @@ export class Room {
     const idx = p.inv.findIndex((s) => s.uid === Number(uid));
     if (idx < 0) return;
     const [item] = p.inv.splice(idx, 1);
-    if (p.equip.weapon === item.uid) p.equip.weapon = null;
-    if (p.equip.light === item.uid) p.equip.light = null;
+    this.clearHands(p, item.uid);
     b.items.push(item);
     this.sendTo(p.id, this.selfState(p));
     this.sendTo(p.id, { t: 'box', id: b.id, items: b.items });
@@ -676,8 +682,14 @@ export class Room {
   }
 
   // ------------------------------------------------------------------ items
-  equip(p, uid, slot) {
-    const wanted = slot === 'light' ? 'light' : 'weapon';
+  clearHands(p, uid) {
+    if (p.equip.weapon === uid) { p.equip.weapon = null; p.mag = 0; }
+    if (p.equip.off === uid) p.equip.off = null;
+    if (p.equip.light === uid) p.equip.light = null;
+  }
+
+  equip(p, uid, slot, hand) {
+    const wanted = slot === 'light' ? 'light' : hand === 'left' ? 'off' : 'weapon';
     if (uid === null || uid === undefined || uid === 0) {
       p.equip[wanted] = null;
       if (wanted === 'weapon') p.mag = 0;
@@ -688,12 +700,136 @@ export class Room {
     if (!item) return;
     const def = ITEMS[item.id];
     if (!def) return;
-    const fits = wanted === 'weapon' ? def.kind === 'weapon' || def.kind === 'tool' : def.kind === 'tool' && def.light;
-    if (!fits) return;
+    const fits = wanted === 'light'
+      ? !!(def.light && (def.kind === 'tool' || def.kind === 'weapon'))
+      : canHoldIn(item.id, wanted === 'off' ? 'left' : 'right');
+    if (!fits) {
+      this.sendTo(p.id, { t: 'error', message: 'That item does not fit in that hand.', code: 'hand' });
+      return;
+    }
+    if (wanted === 'off' && p.equip.weapon === item.uid) { p.equip.weapon = null; p.mag = 0; }
+    if (wanted === 'weapon' && p.equip.off === item.uid) p.equip.off = null;
     p.equip[wanted] = item.uid;
     if (wanted === 'weapon') p.mag = 0;
     this.push(['sfx', 'equip', p.x, p.z]);
     this.sendTo(p.id, this.selfState(p));
+  }
+
+  swapHands(p) {
+    const right = p.inv.find((s) => s.uid === p.equip.weapon);
+    const left = p.inv.find((s) => s.uid === p.equip.off);
+    if (!right && !left) return;
+    let weapon = p.equip.weapon;
+    let off = p.equip.off;
+    if (right && left) {
+      if (canHoldIn(right.id, 'left') && canHoldIn(left.id, 'right')) { weapon = left.uid; off = right.uid; }
+    } else if (right) {
+      if (canHoldIn(right.id, 'left')) { off = right.uid; weapon = null; }
+    } else if (left) {
+      if (canHoldIn(left.id, 'right')) { weapon = left.uid; off = null; }
+    }
+    if (weapon === p.equip.weapon && off === p.equip.off) return;
+    p.equip.weapon = weapon;
+    p.equip.off = off;
+    p.mag = 0;
+    this.push(['sfx', 'equip', p.x, p.z]);
+    this.sendTo(p.id, this.selfState(p));
+  }
+
+  /** Places or throws an item: it becomes a physical drop in the world. */
+  dropItem(p, uid, qty, thrown, aim) {
+    if (p.dead) return;
+    const idx = p.inv.findIndex((s) => s.uid === Number(uid));
+    if (idx < 0) return;
+    const item = p.inv[idx];
+    const def = ITEMS[item.id];
+    if (!def) return;
+    const n = Math.max(1, Math.min(item.qty, Number(qty) || 1));
+    const facing = Number.isFinite(aim) ? aim : p.ry;
+    const speed = thrown ? throwSpeed(item.id) : 1.8;
+    const x = p.x + Math.sin(facing) * 0.85;
+    const z = p.z + Math.cos(facing) * 0.85;
+    const drop = {
+      id: 'd' + this.nextDropId++,
+      itemId: item.id,
+      qty: n,
+      dur: item.dur || 0,
+      x, z,
+      y: heightAt(x, z) + (thrown ? 1.5 : 1.1),
+      vx: Math.sin(facing) * speed,
+      vz: Math.cos(facing) * speed,
+      vy: thrown ? 3.4 : 1.0,
+      born: Date.now(),
+    };
+    this.drops.set(drop.id, drop);
+    item.qty -= n;
+    if (item.qty <= 0) {
+      p.inv.splice(idx, 1);
+      this.clearHands(p, item.uid);
+    }
+    this.push(['drop', drop.id, drop.itemId, drop.qty, round2(drop.x), round2(drop.z)]);
+    this.push(['sfx', thrown ? 'swing' : 'box', drop.x, drop.z]);
+    this.sendTo(p.id, this.selfState(p));
+  }
+
+  /** Moves an inventory entry to another slot, so quick slots can be arranged. */
+  reorder(p, uid, index) {
+    const from = p.inv.findIndex((s) => s.uid === Number(uid));
+    const to = Number(index);
+    if (from < 0 || !Number.isInteger(to)) return;
+    if (to < 0 || to >= p.inv.length) return;
+    const [item] = p.inv.splice(from, 1);
+    p.inv.splice(to, 0, item);
+    this.sendTo(p.id, this.selfState(p));
+  }
+
+  pickup(p, id) {
+    const d = this.drops.get(String(id));
+    if (!d || p.dead) return;
+    if (dist2(p.x, p.z, d.x, d.z) > DROP_PICKUP_RANGE) {
+      this.sendTo(p.id, { t: 'error', message: 'That item is too far away.', code: 'range' });
+      return;
+    }
+    const left = addItem(p.inv, d.itemId, d.qty, { dur: d.dur });
+    if (left === d.qty) {
+      this.sendTo(p.id, { t: 'error', message: 'Your inventory is full.', code: 'invfull' });
+      return;
+    }
+    if (left > 0) d.qty = left;
+    else this.drops.delete(d.id);
+    this.push(['pickup', p.id, d.itemId, d.qty - left]);
+    this.push(['sfx', 'gather', d.x, d.z]);
+    this.sendTo(p.id, this.selfState(p));
+  }
+
+  updateDrops(dt) {
+    const now = Date.now();
+    for (const d of [...this.drops.values()]) {
+      if (now - d.born > DROP_LIFETIME * 1000) { this.drops.delete(d.id); continue; }
+      const speed = Math.abs(d.vx) + Math.abs(d.vz) + Math.abs(d.vy);
+      if (speed < 0.06) { d.vx = 0; d.vz = 0; d.vy = 0; continue; }
+      d.vy -= 20 * dt;
+      d.x += d.vx * dt;
+      d.z += d.vz * dt;
+      d.y += d.vy * dt;
+      if (Math.abs(d.x) > WORLD_HALF - 6) { d.x = Math.sign(d.x) * (WORLD_HALF - 6); d.vx = 0; }
+      if (Math.abs(d.z) > WORLD_HALF - 6) { d.z = Math.sign(d.z) * (WORLD_HALF - 6); d.vz = 0; }
+      const floor = heightAt(d.x, d.z) + 0.16;
+      if (d.y <= floor) {
+        d.y = floor;
+        if (Math.abs(d.vy) > 2.4) {
+          d.vy = -d.vy * 0.26;
+          d.vx *= 0.55;
+          d.vz *= 0.55;
+        } else {
+          d.vy = 0;
+          d.vx *= 0.45;
+          d.vz *= 0.45;
+          if (Math.hypot(d.vx, d.vz) < 0.3) { d.vx = 0; d.vz = 0; }
+        }
+      }
+      if (heightAt(d.x, d.z) < WATER_LEVEL - 0.4) { d.vx = 0; d.vz = 0; }
+    }
   }
 
   useItem(p, uid) {
@@ -750,8 +886,7 @@ export class Room {
     if (left > 0) item.qty = left;
     else {
       p.inv.splice(idx, 1);
-      if (p.equip.weapon === item.uid) p.equip.weapon = null;
-      if (p.equip.light === item.uid) p.equip.light = null;
+      this.clearHands(p, item.uid);
     }
     this.push(['transfer', p.id, target.id, item.id, item.qty - left]);
     this.sendTo(p.id, this.selfState(p));
@@ -998,6 +1133,7 @@ export class Room {
       this.updateSurvival(dt);
       this.updateEnemies(dt);
       this.updateNodes();
+      this.updateDrops(dt);
       this.updateWeather(dt);
       this.sendSnapshot();
     } else {
@@ -1011,7 +1147,8 @@ export class Room {
     const p = [];
     for (const pl of this.players.values()) {
       if (!pl.connected) continue;
-      p.push([pl.id, round2(pl.x), round2(pl.z), round2(pl.ry), pl.anim, Math.round(pl.hp), pl.character, pl.dead ? 1 : 0, pl.name, pl.avatar, pl.equip.weapon ? (pl.inv.find((s) => s.uid === pl.equip.weapon) || {}).id || '' : '']);
+      const hand = (uid) => (uid ? (pl.inv.find((s) => s.uid === uid) || {}).id || '' : '');
+      p.push([pl.id, round2(pl.x), round2(pl.z), round2(pl.ry), pl.anim, Math.round(pl.hp), pl.character, pl.dead ? 1 : 0, pl.name, pl.avatar, hand(pl.equip.weapon), hand(pl.equip.off)]);
     }
     const e = this.enemies.map((en) => [en.id, en.type, round2(en.x), round2(en.z), round2(en.ry), en.state, Math.round(en.hp), en.dead ? 1 : 0]);
     const b = [];
@@ -1025,6 +1162,9 @@ export class Room {
       ev: this.events.length ? this.events : undefined,
     };
     if (b.length) snap.b = b;
+    if (this.drops.size) {
+      snap.dr = [...this.drops.values()].map((d) => [d.id, d.itemId, d.qty, round2(d.x), round2(d.y), round2(d.z), d.dur || 0]);
+    }
     const raw = JSON.stringify(snap);
     this.events = [];
     for (const pl of this.players.values()) {

@@ -150,10 +150,14 @@ Windows and Android clients speak the same protocol and can play in the same roo
 
 | Action | Windows | Android |
 |---|---|---|
-| Move | `W A S D` | left joystick |
-| Look | mouse (click the world to lock the pointer) | drag the screen |
+| Move | `W A S D` or arrows | left joystick |
+| Look left/right and up/down | move the mouse while the button is held, or click once to lock the pointer | drag the screen |
+| Quick slot | mouse wheel or `1`–`6` | tap a slot |
 | Attack / place building | left mouse / `F` | **ATTACK** |
-| Interact (harvest, open box, drink, open door) | `E` | **INTERACT** |
+| Interact: harvest, pick up, open box, drink, open door | `E` | **INTERACT** |
+| Swap hands | `Q` | inventory / **SWAP HANDS** |
+| Drop the held item | `G` | inventory / **Drop** |
+| Throw the held item | `Shift`+`G` | inventory / **Throw** |
 | Jump | `Space` | **JUMP** |
 | Sprint | `Shift` | **SPRINT** (hold) |
 | Crouch | `Ctrl` / `V` | — |
@@ -178,12 +182,20 @@ items, drinking from lakes/rivers (with a small chance of getting sick), warmth 
 and shelters, heat loss at night/in rain/in water/at altitude, health regeneration when fed and
 hydrated, death and 8-second respawn.
 
-**Gathering & inventory** — 24-slot inventory with per-item stacking, durability, two equipment
-slots (weapon, light), quick-use hotbar, give-item-to-nearby-player, and storage boxes.
+**Gathering & inventory** — 24-slot inventory with per-item stacking, durability, a right hand,
+a left hand and a light slot, a six-slot quick bar (wheel or `1`–`6`, drag a slot to rearrange it),
+item data shown in the panel (type, weight, size, hand, durability), give-item-to-nearby-player,
+and storage boxes.
 
-**Crafting** — 13 recipes (axe, knife, pickaxe, spear, bow, arrows, torch, bandage, medkit,
-water bottle, cooked meat, rifle, ammo) with material validation and station proximity rules
-(bench / campfire).
+**Item handling** — each item has one internal record (kind, weight, size, allowed hand, actions).
+You can put items in either hand, swap hands, place them on the ground, throw them with a speed
+that depends on their weight, watch them fly, bounce, settle, and pick them up again with `E`
+(the name and count show near the crosshair). The server owns the drop physics.
+
+**Crafting** — 13 recipes and 6 buildings with material validation and station proximity rules
+(bench / campfire). Every row shows `have/need` for each material in red when short, the result
+with its damage, durability and weight, a `MISSING` note, and a disabled button until you can
+afford it.
 
 **Building** — 6 structures with a placement ghost, rotation, cost validation, overlap
 rejection, water rejection and range checks. Every placed structure appears for all players

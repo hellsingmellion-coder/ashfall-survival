@@ -62,6 +62,8 @@ function startGame() {
     },
   });
   game.setSensitivity(ui.settings.sensitivity, ui.settings.invert);
+  // Debug handle used by the automated checks in scripts/.
+  (window as any).ashfall = { game, net, ui };
   game.start();
   audio.init();
   audio.resume();
@@ -96,6 +98,11 @@ const actions = {
   chat: (text: string) => net.send({ t: 'chat', text }),
   useItem: (uid: number) => net.send({ t: 'use', uid }),
   equipItem: (uid: number, slot: string) => net.send({ t: 'equip', uid, slot }),
+  equipHand: (uid: number, hand: 'right' | 'left') => net.send({ t: 'equip', uid, hand, slot: hand === 'left' ? 'off' : 'weapon' }),
+  swapHands: () => net.send({ t: 'swapHands' }),
+  dropItem: (uid: number, thrown: boolean, qty = 1) => net.send({ t: thrown ? 'throw' : 'drop', uid, qty, aim: game ? game.aimAngle : undefined }),
+  reorder: (uid: number, index: number) => net.send({ t: 'reorder', uid, index }),
+  selectSlot: (index: number) => { if (game) { game.hotbarIndex = index; game.equipHotbar(); } },
   unequip: (slot: string) => net.send({ t: 'equip', uid: null, slot }),
   giveItem: (uid: number) => {
     const target = nearestOtherPlayer();

@@ -1,5 +1,5 @@
 import { i18n, t, type Lang } from './i18n';
-import { ITEMS, RECIPES, BUILDINGS, CHARACTERS, AVATARS, ENEMIES } from './shared/gamedata.js';
+import { ITEMS, RECIPES, BUILDINGS, CHARACTERS, AVATARS, ENEMIES, itemMeta } from './shared/gamedata.js';
 import { DAY_LENGTH, START_TIME_OF_DAY } from './shared/config.js';
 
 export interface UIActions {
@@ -12,6 +12,11 @@ export interface UIActions {
   chat(text: string): void;
   useItem(uid: number): void;
   equipItem(uid: number, slot: string): void;
+  equipHand(uid: number, hand: 'right' | 'left'): void;
+  swapHands(): void;
+  dropItem(uid: number, thrown: boolean, qty?: number): void;
+  reorder(uid: number, index: number): void;
+  selectSlot(index: number): void;
   unequip(slot: string): void;
   giveItem(uid: number): void;
   storeItem(uid: number): void;
@@ -53,6 +58,7 @@ export class UI {
   myId = '';
   panel: PanelName = null;
   selectedUid: number | null = null;
+  hotbarIndex = 0;
   box: any = null;
   chatTimer = 0;
   ready = false;
@@ -385,16 +391,28 @@ export class UI {
       }
       e.stopPropagation();
     });
-    this.hudEl.querySelector('#hud-hotbar')!.addEventListener('click', (e) => {
-      const slot = (e.target as HTMLElement).closest('[data-uid]') as HTMLElement;
+    const hotbar = this.hudEl.querySelector('#hud-hotbar')!;
+    hotbar.addEventListener('click', (e) => {
+      const slot = (e.target as HTMLElement).closest('[data-index]') as HTMLElement;
       if (!slot) return;
-      const uid = Number(slot.dataset.uid);
-      const item = (this.self?.inv || []).find((s: any) => s.uid === uid);
-      if (!item) return;
-      const def = ITEMS[item.id];
-      if (def.kind === 'weapon') this.a.equipItem(uid, 'weapon');
-      else if (def.kind === 'tool') this.a.equipItem(uid, def.light ? 'light' : 'weapon');
-      else this.a.useItem(uid);
+      this.a.selectSlot(Number(slot.dataset.index));
+    });
+    // Drag a slot onto another slot to rearrange the quick bar.
+    let dragUid: number | null = null;
+    hotbar.addEventListener('dragstart', (e) => {
+      const slot = (e.target as HTMLElement).closest('[data-uid]') as HTMLElement;
+      dragUid = slot ? Number(slot.dataset.uid) : null;
+      const dt = (e as DragEvent).dataTransfer;
+      if (dt) dt.effectAllowed = 'move';
+    });
+    hotbar.addEventListener('dragend', () => { dragUid = null; });
+    hotbar.addEventListener('dragover', (e) => e.preventDefault());
+    hotbar.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const slot = (e.target as HTMLElement).closest('[data-index]') as HTMLElement;
+      if (!slot || dragUid === null) return;
+      this.a.reorder(dragUid, Number(slot.dataset.index));
+      dragUid = null;
     });
   }
 
@@ -453,6 +471,7 @@ export class UI {
             <i style="display:block;height:100%;width:${Math.max(0, p.hp)}%;background:var(--ok)"></i></span>
           </div>`).join('') + `<div class="pill">${data.fps} FPS · ${data.latency}ms</div>`;
     }
+    if (typeof data.hotbarIndex === 'number') this.hotbarIndex = data.hotbarIndex;
     this.renderHotbar();
   }
 
@@ -461,17 +480,22 @@ export class UI {
     if (!hot || !this.self) return;
     const inv = this.self.inv || [];
     const equipped = this.self.equip || {};
-    hot.innerHTML = inv.slice(0, 6).map((item: any) => {
+    const cells: string[] = [];
+    for (let i = 0; i < Math.max(6, Math.min(6, inv.length)); i++) {
+      const item = inv[i];
+      if (!item) { cells.push(`<div class="slot empty-slot" data-index="${i}"><span class="key">${i + 1}</span></div>`); continue; }
       const def = ITEMS[item.id];
-      if (!def) return '';
-      const isEq = equipped.weapon === item.uid || equipped.light === item.uid;
+      if (!def) { cells.push('<div class="slot empty-slot"></div>'); continue; }
+      const isEq = equipped.weapon === item.uid || equipped.off === item.uid || equipped.light === item.uid;
       const durPct = def.durability ? Math.max(0, Math.min(100, ((item.dur ?? def.durability) / def.durability) * 100)) : 0;
-      return `<div class="slot ${isEq ? 'equipped' : ''}" data-uid="${item.uid}" title="${def.name[i18n.lang]}">
+      cells.push(`<div class="slot ${isEq ? 'equipped' : ''} ${i === this.hotbarIndex ? 'sel' : ''}" data-uid="${item.uid}" data-index="${i}" draggable="true" title="${def.name[i18n.lang]}">
+        <span class="key">${i + 1}</span>
         ${def.glyph}
         ${item.qty > 1 ? `<span class="qty">${item.qty}</span>` : ''}
         ${def.durability ? `<div class="dur"><i style="width:${durPct}%"></i></div>` : ''}
-      </div>`;
-    }).join('');
+      </div>`);
+    }
+    hot.innerHTML = cells.join('');
   }
 
   setPrompt() { /* reserved: prompts travel with the HUD tick */ }
@@ -566,7 +590,7 @@ export class UI {
       if (!item) { slots.push(`<div class="inv-slot"></div>`); continue; }
       const def = ITEMS[item.id];
       if (!def) { slots.push(`<div class="inv-slot"></div>`); continue; }
-      const isEq = equip.weapon === item.uid || equip.light === item.uid;
+      const isEq = equip.weapon === item.uid || equip.off === item.uid || equip.light === item.uid;
       const durPct = def.durability ? Math.max(0, Math.min(100, ((item.dur ?? def.durability) / def.durability) * 100)) : 0;
       slots.push(`<div class="inv-slot ${item.uid === this.selectedUid ? 'on' : ''} ${isEq ? 'dim' : ''}" data-item="${item.uid}">
         ${def.glyph}${item.qty > 1 ? `<span class="qty">${item.qty}</span>` : ''}
@@ -582,16 +606,28 @@ export class UI {
     };
     const sel = inv.find((s: any) => s.uid === this.selectedUid);
     const selDef = sel ? ITEMS[sel.id] : null;
-    const detail = sel && selDef ? `
+    const selMeta = sel ? itemMeta(sel.id) : null;
+    const handText = !selMeta ? '—'
+      : selMeta.hand === 'none' ? '—'
+        : selMeta.twoHanded ? t('equip_right')
+          : selMeta.hand === 'left' ? t('equip_left')
+            : selMeta.hand === 'right' ? t('equip_right')
+              : `${t('equip_right')} / ${t('equip_left')}`;
+    const detail = sel && selDef && selMeta ? `
       <div class="item-detail">
         <h4>${selDef.glyph} ${selDef.name[i18n.lang]} ${sel.qty > 1 ? `×${sel.qty}` : ''}</h4>
-        <p>${selDef.kind}${selDef.dmg ? ` · ${selDef.dmg} dmg` : ''}${selDef.food ? ` · +${selDef.food} food` : ''}${selDef.thirst ? ` · +${selDef.thirst} water` : ''}${selDef.health ? ` · ${selDef.health > 0 ? '+' : ''}${selDef.health} hp` : ''}</p>
-        ${selDef.durability ? `<p>${t('durability')}: ${Math.round(sel.dur ?? selDef.durability)} / ${selDef.durability}</p>` : ''}
-        <div class="row" style="margin-top:8px">
-          ${selDef.kind === 'weapon' || selDef.kind === 'tool' ? `<button class="sm" data-eq="weapon">${t('equip')}</button>` : ''}
+        <p class="tiny">${selMeta.kindLabel[i18n.lang]} · ${t('weight')} ${selMeta.weight.toFixed(2)} · ${t('size')} ${selMeta.size} · ${t('hands')}: ${handText}</p>
+        <p class="tiny">${selDef.dmg ? `${selDef.dmg} dmg` : ''}${selDef.reach ? ` · ${selDef.reach} m` : ''}${selDef.range ? ` · ${selDef.range} m` : ''}${selDef.food ? ` · +${selDef.food} food` : ''}${selDef.thirst ? ` · +${selDef.thirst} water` : ''}${selDef.health ? ` · ${selDef.health > 0 ? '+' : ''}${selDef.health} hp` : ''}</p>
+        ${selDef.durability ? `<p class="tiny">${t('durability')}: ${Math.round(sel.dur ?? selDef.durability)} / ${selDef.durability}</p>` : ''}
+        <div class="row wrap" style="margin-top:8px">
+          ${selMeta.actions.includes('use') ? `<button class="sm primary" data-use="1">${t('use')}</button>` : ''}
+          ${selMeta.actions.includes('equipRight') ? `<button class="sm" data-eq="weapon">${t('equip_right')}</button>` : ''}
+          ${selMeta.actions.includes('equipLeft') ? `<button class="sm" data-eq="off">${t('equip_left')}</button>` : ''}
           ${selDef.light ? `<button class="sm" data-eq="light">${t('light')}</button>` : ''}
-          ${selDef.kind === 'food' || selDef.kind === 'drink' || selDef.kind === 'medicine' ? `<button class="sm" data-use="1">${t('use')}</button>` : ''}
-          <button class="sm" data-give="1">${t('drop')}</button>
+          <button class="sm" data-place="1">${t('place_item')}</button>
+          <button class="sm" data-throw="1">${t('throw_item')}</button>
+          <button class="sm" data-drop="1">${t('drop_ground')}</button>
+          <button class="sm" data-give="1">${t('give')}</button>
           ${this.box ? `<button class="sm" data-store="1">${t('store')}</button>` : ''}
         </div>
       </div>` : `<div class="item-detail"><p class="muted">${t('empty')}</p></div>`;
@@ -607,9 +643,10 @@ export class UI {
       </div>` : '';
 
     this.panelShell(t('inventory'), `
-      <div class="equip-row">${equipSlot('weapon', t('weapon'))}${equipSlot('light', t('light'))}</div>
-      <div class="inv-grid">${slots.join('')}</div>
+      <div class="equip-row">${equipSlot('weapon', t('equip_right'))}${equipSlot('off', t('equip_left'))}${equipSlot('light', t('light'))}
+        <button class="sm ghost" data-swap style="align-self:center">${t('swap_hands')}</button></div>
       ${detail}
+      <div class="inv-grid">${slots.join('')}</div>
       ${boxHtml}
     `);
     this.panelEl.querySelectorAll('[data-item]').forEach((el) => el.addEventListener('click', () => {
@@ -629,8 +666,20 @@ export class UI {
     bind('data-use', (uid) => { this.a.useItem(uid); this.selectedUid = null; });
     bind('data-give', (uid) => { this.a.giveItem(uid); });
     bind('data-store', (uid) => { this.a.storeItem(uid); this.selectedUid = null; });
+    bind('data-place', (uid) => { this.a.dropItem(uid, false, 1); this.selectedUid = null; });
+    bind('data-throw', (uid) => { this.a.dropItem(uid, true, 1); this.selectedUid = null; });
+    bind('data-drop', (uid) => {
+      const item = (this.self?.inv || []).find((s: any) => s.uid === uid);
+      this.a.dropItem(uid, false, item ? item.qty : 1);
+      this.selectedUid = null;
+    });
+    this.panelEl.querySelectorAll('[data-swap]').forEach((el) => el.addEventListener('click', () => this.a.swapHands()));
     this.panelEl.querySelectorAll('[data-eq]').forEach((el) => el.addEventListener('click', () => {
-      if (sel_uid !== null) this.a.equipItem(sel_uid, (el as HTMLElement).dataset.eq!);
+      if (sel_uid === null) return;
+      const slot = (el as HTMLElement).dataset.eq!;
+      if (slot === 'off') this.a.equipHand(sel_uid, 'left');
+      else if (slot === 'weapon') this.a.equipHand(sel_uid, 'right');
+      else this.a.equipItem(sel_uid, slot);
     }));
     this.panelEl.querySelectorAll('[data-box]').forEach((el) => el.addEventListener('click', () => {
       this.a.takeItem(Number((el as HTMLElement).dataset.box));
@@ -648,14 +697,21 @@ export class UI {
       const buildDef = r.build ? BUILDINGS[r.build] : null;
       const costs = Object.entries(r.cost).map(([id, qty]) => {
         const have = count(id);
-        return `<span class="${have >= (qty as number) ? '' : 'no'}">${ITEMS[id]?.glyph || ''}${qty} ${ITEMS[id]?.name[i18n.lang] || id} (${have})</span>`;
+        const need = qty as number;
+        return `<span class="${have >= need ? '' : 'no'}">${ITEMS[id]?.glyph || ''} ${Math.min(have, need)}/${need} ${ITEMS[id]?.name[i18n.lang] || id}</span>`;
       }).join(' · ');
       const can = Object.entries(r.cost).every(([id, qty]) => count(id) >= (qty as number));
+      const outMeta = itemMeta(r.out.id);
+      const preview = outMeta
+        ? `${t('result')}: ${outMeta.glyph} ${outMeta.name[i18n.lang]}${r.out.qty > 1 ? ` ×${r.out.qty}` : ''} · ${outMeta.kindLabel[i18n.lang]}${outMeta.dmg ? ` · ${outMeta.dmg} dmg` : ''}${outMeta.maxDurability ? ` · ${outMeta.maxDurability} ${t('durability')}` : ''} · ${outMeta.weight.toFixed(2)}`
+        : '';
       return `<div class="recipe">
         <div class="icon">${buildDef ? '🏗️' : outDef?.glyph || '?'}</div>
         <div class="body">
           <b>${buildDef ? buildDef.name[i18n.lang] : outDef?.name[i18n.lang] || r.out.id}${r.out.qty > 1 ? ` ×${r.out.qty}` : ''}</b>
           <div class="cost">${costs}</div>
+          ${preview ? `<div class="cost tiny">${preview}</div>` : ''}
+          ${!can ? `<div class="cost tiny no">${t('need_more')}</div>` : ''}
           ${r.station ? `<div class="cost">${t('requires')} ${r.station === 'bench' ? t('crafting') + ' bench' : 'campfire'} ${t('nearby')}</div>` : ''}
         </div>
         ${r.build

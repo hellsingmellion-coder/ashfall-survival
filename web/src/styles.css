@@ -170,6 +170,9 @@ h3 { font-size: 13px; letter-spacing: .16em; text-transform: uppercase; color: v
   display: grid; place-items: center; position: relative; font-size: 20px; backdrop-filter: blur(6px);
 }
 .slot.equipped { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(217,160,91,.25); }
+.slot.sel { border-color: #f0d8b0; box-shadow: 0 0 0 3px rgba(240,216,176,.35); }
+.slot.empty-slot { opacity: .45; }
+.slot .key { position: absolute; left: 5px; top: 2px; font-size: 9px; color: var(--muted); letter-spacing: .04em; }
 .slot .qty { position: absolute; right: 4px; bottom: 2px; font-size: 10px; color: #fff; text-shadow: 0 1px 2px #000; }
 .slot .dur { position: absolute; left: 5px; right: 5px; bottom: 3px; height: 3px; background: rgba(255,255,255,.18); border-radius: 2px; overflow: hidden; }
 .slot .dur i { display: block; height: 100%; background: var(--ok); }
@@ -228,6 +231,7 @@ h3 { font-size: 13px; letter-spacing: .16em; text-transform: uppercase; color: v
 .recipe .body { flex: 1; min-width: 0; }
 .recipe .body b { display: block; font-size: 13px; }
 .recipe .cost { font-size: 11px; color: var(--muted); }
+.recipe .cost span { display: inline-flex; align-items: center; gap: 3px; margin-right: 9px; white-space: nowrap; }
 .recipe .cost span.no { color: var(--danger); }
 .recipe button { padding: 7px 11px; font-size: 11px; }
 

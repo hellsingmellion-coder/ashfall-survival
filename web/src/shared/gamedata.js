@@ -198,3 +198,103 @@ export function buildingName(id, lang) {
   const b = BUILDINGS[id];
   return b ? b.name[lang] || b.name.en : id;
 }
+
+// --------------------------------------------------------------- item system
+// Every item has one internal record: what it is, how heavy it is, which hand
+// can hold it and which actions it supports. UI and server read the same data.
+export const ITEM_KINDS = {
+  material: { en: 'Material', ar: 'مادة' },
+  food: { en: 'Food', ar: 'طعام' },
+  drink: { en: 'Drink', ar: 'شراب' },
+  medicine: { en: 'Medicine', ar: 'دواء' },
+  weapon: { en: 'Weapon', ar: 'سلاح' },
+  tool: { en: 'Tool', ar: 'أداة' },
+  ammo: { en: 'Ammo', ar: 'ذخيرة' },
+};
+
+const ITEM_WEIGHT = {
+  wood: 0.8, stone: 1.2, metal: 1.5, cloth: 0.2, herb: 0.1, crystal: 0.6,
+  berries: 0.25, canned: 0.5, rawmeat: 0.6, cooked: 0.6, water: 0.7,
+  medkit: 1.0, bandage: 0.1, axe: 2.2, knife: 0.6, spear: 2.6, pickaxe: 2.8,
+  bow: 1.1, arrow: 0.05, rifle: 4.2, ammo762: 0.05, torch: 0.7,
+};
+
+const ITEM_SIZE = {
+  wood: 2, stone: 1.5, metal: 1, cloth: 2, herb: 1, crystal: 0.5,
+  berries: 0.3, canned: 0.8, rawmeat: 1, cooked: 1, water: 1, medkit: 2,
+  bandage: 0.3, axe: 3, knife: 1, spear: 6, pickaxe: 3.4, bow: 3, arrow: 0.4,
+  rifle: 7, ammo762: 0.4, torch: 2,
+};
+
+// 'right' = right hand only, 'left' = left hand only, 'either', 'none' = never held.
+const ITEM_HAND = {
+  axe: 'right', spear: 'right', pickaxe: 'right', bow: 'right', rifle: 'right',
+  knife: 'either', torch: 'either',
+  berries: 'left', canned: 'left', cooked: 'left', water: 'left',
+  bandage: 'left', medkit: 'left',
+};
+
+export const TWO_HANDED = new Set(['spear', 'pickaxe', 'rifle', 'bow']);
+
+/** True when the item can be held in that hand. */
+export function canHoldIn(id, hand) {
+  const def = ITEMS[id];
+  if (!def) return false;
+  const rule = ITEM_HAND[id] || 'none';
+  if (hand === 'left') {
+    if (rule === 'none' || rule === 'right') return false;
+    return !TWO_HANDED.has(id);
+  }
+  if (hand === 'right') return rule === 'right' || rule === 'either';
+  return false;
+}
+
+/** Full internal description of an item, used by the server and by the panels. */
+export function itemMeta(id) {
+  const def = ITEMS[id];
+  if (!def) return null;
+  const weight = ITEM_WEIGHT[id] ?? 0.5;
+  const size = ITEM_SIZE[id] ?? 1;
+  const hand = ITEM_HAND[id] || 'none';
+  const actions = [];
+  if (def.kind === 'food' || def.kind === 'drink' || def.kind === 'medicine') actions.push('use');
+  if (canHoldIn(id, 'right')) actions.push('equipRight');
+  if (canHoldIn(id, 'left')) actions.push('equipLeft');
+  actions.push('place', 'throw', 'drop');
+  if (RECIPES.some((r) => r.out.id === id)) actions.push('craft');
+  return {
+    id,
+    name: def.name,
+    kind: def.kind,
+    kindLabel: ITEM_KINDS[def.kind] || ITEM_KINDS.material,
+    glyph: def.glyph,
+    weight,
+    size,
+    stack: def.stack || 1,
+    hand,
+    twoHanded: TWO_HANDED.has(id),
+    actions,
+    placeable: true,
+    throwable: true,
+    mergeable: (def.stack || 1) > 1,
+    durable: !!def.durability,
+    maxDurability: def.durability || 0,
+    dmg: def.dmg || 0,
+    reach: def.reach || 0,
+    ranged: !!def.ranged,
+    light: !!def.light,
+    food: def.food || 0,
+    thirst: def.thirst || 0,
+    health: def.health || 0,
+  };
+}
+
+/** Throw speed in m/s: light items fly far, heavy items drop close. */
+export function throwSpeed(id) {
+  const meta = itemMeta(id);
+  const w = meta ? meta.weight : 1;
+  return Math.max(4.5, Math.min(13, 15 - w * 1.9));
+}
+
+export const DROP_LIFETIME = 300; // seconds a dropped item stays in the world
+export const DROP_PICKUP_RANGE = 3.0;
