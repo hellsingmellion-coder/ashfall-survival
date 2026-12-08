@@ -1,0 +1,44 @@
+{
+  "name": "ashfall-survival",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Ashfall - 3D cooperative online survival (4 players) for Windows and Android browsers",
+  "type": "module",
+  "main": "electron/main.js",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "build": "vite build",
+    "start": "node server/index.js",
+    "server": "node server/index.js",
+    "dev:all": "node scripts/dev.js",
+    "test": "node test/multiplayer.test.mjs",
+    "electron": "electron ."
+  },
+  "dependencies": {
+    "three": "^0.170.0",
+    "ws": "^8.18.0"
+  },
+  "devDependencies": {
+    "@types/ws": "^8.5.13",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.10"
+  },
+  "build": {
+    "appId": "com.ashfall.survival",
+    "productName": "Ashfall Survival",
+    "files": [
+      "electron/**/*",
+      "server/**/*",
+      "dist/**/*",
+      "web/src/shared/**/*",
+      "package.json",
+      "!**/node_modules/three/**",
+      "!**/node_modules/typescript/**",
+      "!**/node_modules/vite/**"
+    ],
+    "win": {
+      "target": "portable"
+    }
+  }
+}
